@@ -1149,3 +1149,39 @@ test("Shorts are scheduled through the day while the episode goes public at 8 a.
   assert.equal(desk.shortPublishTime(edition, 1), null);
   assert.equal(desk.shortPublishTime(edition, 2), "2026-11-16T21:30:00.000Z");
 });
+
+// 2026-11-30: a late game held the GPU and memory, every model call timed out
+// from 9 p.m., and the desk gave up at 10 p.m. after three research attempts,
+// though the PC sat idle from 3 a.m. Model outages now never use up the
+// overnight attempts: the schedule keeps trying every 15 minutes until air time.
+test("the overnight schedule keeps retrying while the model is unavailable and builds once it answers", async (t) => {
+  const freeAt = Date.parse("2026-11-17T09:00:00Z"); // 3 a.m. Central on the 17th
+  let calls = 0;
+  const { desk, clock } = await fixture(t, { generationRetryDelay: 0, research: async () => {
+    calls++;
+    if (Date.parse(desk.now().toISOString()) < freeAt) throw new Error("The sports model could not be reached while selecting the overnight stories. The call timed out.");
+    return [topic];
+  } });
+  const show = "2026-11-17";
+  for (let at = Date.parse("2026-11-17T03:00:00Z"); at <= Date.parse("2026-11-17T12:00:00Z"); at += 15 * 60_000) {
+    clock(new Date(at).toISOString());
+    await desk.tick();
+    await desk.work?.done;
+  }
+  const edition = await desk.load(show);
+  assert.ok(edition.researchAttempts > 3, `kept trying past three attempts (${edition.researchAttempts})`);
+  assert.ok(edition.researchedAt, "researched once the model answered");
+  assert.equal(edition.status, "ready");
+  assert.ok(calls > 12);
+});
+
+test("a failure that is not a model outage still stops after three overnight attempts", async (t) => {
+  let jobs = 0;
+  const { desk, clock } = await fixture(t, { generationRetryDelay: 0, research: async () => { jobs++; throw new Error("The feed sent an empty rundown."); } });
+  for (let at = Date.parse("2026-11-17T03:00:00Z"); at <= Date.parse("2026-11-17T12:00:00Z"); at += 15 * 60_000) {
+    clock(new Date(at).toISOString());
+    await desk.tick();
+    await desk.work?.done;
+  }
+  assert.equal((await desk.load("2026-11-17")).researchAttempts, 3);
+});

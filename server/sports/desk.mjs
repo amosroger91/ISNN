@@ -35,6 +35,11 @@ const DETERMINISTIC_FAILURE = /did not pass output validation|kept stuttering|Re
 // Copy corrections from the model take seconds and usually succeed on a later
 // pass, so they get more tries than a render.
 const MODEL_CORRECTION = /sports copy|model returned|editorial review|invalid feed match|unsupported numbers/iu;
+// The local model could not answer in time: a game holding the GPU, or the PC
+// out of memory late at night. Nothing is wrong with the edition, so these
+// failures never use up the overnight attempts; the schedule keeps trying
+// every 15 minutes until air time (2026-11-30 gave up at 10 p.m. after three).
+export const MODEL_UNAVAILABLE = /sports model could not be reached|sports model returned HTTP 5\d\d/u;
 const retryLimit = (error) => (MODEL_CORRECTION.test(error.message) ? MAX_GENERATION_RETRIES * 3 : MAX_GENERATION_RETRIES);
 // Fact-check corrections and other failures count separately, so a story that
 // took several drafts does not use up the retries a later render failure needs.
@@ -593,6 +598,10 @@ export class SportsDesk {
         } else {
           latest.status = "failed";
           latest.error = error.message;
+          if (MODEL_UNAVAILABLE.test(error.message)) {
+            latest.modelWaits = { ...latest.modelWaits, [task]: (latest.modelWaits?.[task] || 0) + 1 };
+            if (task === "research" || task === "build") console.warn(`[sports desk] ${work.date}: the model was unavailable; the overnight schedule tries the ${task} again in ${overnightRetry / 60_000} minutes, until ${airHour} a.m.`);
+          }
           if (error instanceof LedgerError && error.details?.revision) {
             latest.verification = { revisionId: error.details.revision.id, revision: error.details.revision.revision, ok: false, issues: error.details.issues, at: this.now().toISOString() };
           }
@@ -2027,16 +2036,18 @@ export class SportsDesk {
       if (this.evidence?.name === "espn" && hour < 8 && !publicationLocked(edition)) await this.scanIfDue(edition);
       if (edition.sample) return;
       if (!this.settings.researchConfigured) {
-        if (topicsScripted(edition) && edition.render?.revision !== edition.revision && (edition.buildAttempts || 0) < 3 &&
+        if (topicsScripted(edition) && edition.render?.revision !== edition.revision && (edition.buildAttempts || 0) - (edition.modelWaits?.build || 0) < 3 &&
             (!edition.lastBuildAttempt || this.now().getTime() - Date.parse(edition.lastBuildAttempt) >= overnightRetry)) return this.queueBuild(edition);
         return;
       }
-      const canRetry = (attempts, at) => (attempts || 0) < 3 && (!at || this.now().getTime() - Date.parse(at) >= overnightRetry);
+      // Attempts that failed only because the model was unavailable do not count.
+      const waits = edition.modelWaits || {};
+      const canRetry = (attempts, at, waited = 0) => (attempts || 0) - waited < 3 && (!at || this.now().getTime() - Date.parse(at) >= overnightRetry);
       // An edition that already has a cut is never re-researched on its own:
       // a restart mid-research once rewrote a finished rundown.
-      if (!edition.researchedAt && !edition.render && canRetry(edition.researchAttempts, edition.lastResearchAttempt)) return this.queueResearch(edition);
+      if (!edition.researchedAt && !edition.render && canRetry(edition.researchAttempts, edition.lastResearchAttempt, waits.research)) return this.queueResearch(edition);
       if (edition.researchedAt && edition.topics.some(({ selected }) => selected) && edition.render?.revision !== edition.revision &&
-          canRetry(edition.buildAttempts, edition.lastBuildAttempt)) return this.queueBuild(edition);
+          canRetry(edition.buildAttempts, edition.lastBuildAttempt, waits.build)) return this.queueBuild(edition);
     });
   }
 
