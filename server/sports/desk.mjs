@@ -1830,7 +1830,11 @@ export class SportsDesk {
   // (four attempts, four minutes apart, resuming its saved session); an
   // uncertain one waits for a person to check YouTube Studio.
   async publishShorts(edition) {
-    if (!this.settings.publishEnabled || edition.sample || edition.publication?.status !== "published") return;
+    // An episode uploaded by hand (the Emergency fix agent, or Upload after
+    // 9 a.m.) is recorded on its YouTube slot, not as the 8 a.m. publication;
+    // its Shorts follow it the same way (2026-11-30 posted none).
+    const episodeUp = edition.publication?.status === "published" || this.youtubeSlot(edition, "episode")?.status === "published";
+    if (!this.settings.publishEnabled || edition.sample || !episodeUp) return;
     if (this.uploadPrecondition(edition)) return;
     // Every upload draws on one daily YouTube quota. Once YouTube says it is
     // spent, the remaining Shorts stop for the day instead of burning retries.

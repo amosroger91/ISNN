@@ -1185,3 +1185,31 @@ test("a failure that is not a model outage still stops after three overnight att
   }
   assert.equal((await desk.load("2026-11-17")).researchAttempts, 3);
 });
+
+// 2026-11-30: the Emergency fix agent uploaded the episode by hand after
+// 9 a.m., and no Short followed: the Shorts waited for the 8 a.m. publication.
+test("Shorts follow an episode that was uploaded by hand after the 8 a.m. run", async (t) => {
+  const sent = [];
+  const { desk, clock } = await fixture(t, {
+    upload: async ({ episode: video }) => { sent.push(video.title); return { id: `id${sent.length}xxxxxxx`, url: "https://youtu.be/x", privacyStatus: "public" }; },
+    render: async (_episode, output) => {
+      await mkdir(path.join(output, "shorts"), { recursive: true });
+      await writeFile(path.join(output, "episode.mp4"), "episode");
+      await writeFile(path.join(output, "shorts", "segment-01.mp4"), "short");
+      await writeFile(path.join(output, "shorts", "segment-01.srt"), "1\n00:00:00,000 --> 00:00:02,000\nLead story\n");
+      return { duration: 40, chapters: [{ start: 0, headline: "Lead story" }],
+        shorts: [{ segment: 1, headline: "Lead story", file: "shorts/segment-01.mp4", captions: "shorts/segment-01.srt", duration: 20 }] };
+    },
+  });
+  await desk.tick();
+  await desk.work.done;
+  clock("2026-11-16T15:20:00Z"); // 9:20 a.m.: past the 8 a.m. run
+  await desk.uploadNow("episode", date);
+  await desk.work.done;
+  assert.equal((await desk.load(date)).youtube.episode.status, "published");
+  clock("2026-11-16T15:21:00Z");
+  await desk.tick();
+  await desk.work?.done;
+  assert.equal((await desk.load(date)).youtube.shorts["1"].status, "published");
+  assert.equal(sent.length, 2);
+});
