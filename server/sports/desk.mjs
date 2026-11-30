@@ -285,10 +285,12 @@ function deriveClaims(ledger, segment, topic, at) {
     for (const { segment: sentence } of sentenceSplitter.segment(block)) {
       const numbers = numbersIn(sentence);
       if (!numbers.length) continue;
-      const support = snapshots.filter(({ source }) => {
-        const present = new Set(numbersIn(`${source.title} ${source.excerpt}`));
-        return numbers.every((number) => present.has(number));
-      });
+      // A sentence may combine two of the story's sources (one player's rank
+      // from each article): every number must appear in some cited source, and
+      // each source that supplies one of them is the sentence's evidence.
+      const present = snapshots.map(({ source, snapshot }) => ({ snapshot, numbers: new Set(numbersIn(`${source.title} ${source.excerpt}`)) }));
+      const covered = numbers.every((number) => present.some(({ numbers: own }) => own.has(number)));
+      const support = covered ? present.filter(({ numbers: own }) => numbers.some((number) => own.has(number))) : [];
       ids.push(ledger.claim({
         storyId, key: `derived:${fingerprint(sentence.trim()).slice(0, 12)}`, text: sentence.trim(), value: numbers.map(Number), unit: "as written",
         evidence: support.map(({ snapshot }) => ({ snapshotId: snapshot.id, locator: "excerpt" })), reason: support.length ? null : "The number does not appear in any cited source.", at,

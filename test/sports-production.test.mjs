@@ -328,7 +328,7 @@ test("persists the Google upload session before sending video bytes", async (t) 
     return Response.json({ id: videoId, status: { privacyStatus: "unlisted" } }, { status: 201 });
   } });
   assert.equal(calls, 3);
-  assert.deepEqual(upload, { id: videoId, url: `https://youtu.be/${videoId}`, privacyStatus: "unlisted" });
+  assert.deepEqual(upload, { id: videoId, url: `https://youtu.be/${videoId}`, privacyStatus: "unlisted", publishAt: null });
 });
 
 test("a long description is cut to the character cap but keeps its credits and hashtags", async (t) => {

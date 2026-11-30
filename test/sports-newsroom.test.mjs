@@ -50,6 +50,37 @@ test("the live writer's numbers must appear in a cited source or the build is re
   assert.equal(edition.render, null);
 });
 
+test("a sentence that combines numbers from two of the story's cited sources passes evidence review", async (t) => {
+  const first = { title: "Cubs sign Sato", publisher: "CBS Sports", url: "https://cbs.example/sato", excerpt: "CBS Sports ranked Sato as the No. 4 free agent of the 2026-27 class." };
+  const second = { title: "Cubs sign Rogers", publisher: "CBS Sports", url: "https://cbs.example/rogers", excerpt: "CBS Sports ranked Rogers as the No. 3 overall free agent of the 2026-27 class." };
+  const { desk } = await newsroom(t, {
+    now: "2026-11-16T06:00:00Z", live: true,
+    write: async ({ topics }) => ({ title: topics[0].title, description: "Episode", segments: [{
+      headline: topics[0].title, narration: "CBS Sports ranked Sato as the No. 4 free agent and Rogers as the No. 3 overall free agent of the 2026-27 class.", sources: [first, second],
+    }] }),
+  });
+  await desk.tick();
+  await desk.work.done;
+  const { edition } = await desk.view();
+  assert.equal(edition.status, "ready", edition.error);
+});
+
+test("a sentence whose numbers are split across sources still fails when one number is in none of them", async (t) => {
+  const first = { title: "Cubs sign Sato", publisher: "CBS Sports", url: "https://cbs.example/sato", excerpt: "CBS Sports ranked Sato as the No. 4 free agent." };
+  const second = { title: "Cubs sign Rogers", publisher: "CBS Sports", url: "https://cbs.example/rogers", excerpt: "CBS Sports ranked Rogers as the No. 3 free agent." };
+  const { desk } = await newsroom(t, {
+    now: "2026-11-16T06:00:00Z", live: true,
+    write: async ({ topics }) => ({ title: topics[0].title, description: "Episode", segments: [{
+      headline: topics[0].title, narration: "Sato ranked No. 4 and Rogers No. 3, ahead of 7 others.", sources: [first, second],
+    }] }),
+  });
+  await desk.tick();
+  await desk.work.done;
+  const { edition } = await desk.view();
+  assert.equal(edition.status, "failed");
+  assert.match(edition.error, /without evidence: [^.]*\b7\b/u);
+});
+
 test("8 a.m. Central is resolved to the right UTC instant on both sides of daylight saving", () => {
   assert.equal(zonedTime("2026-11-16", 8, "America/Chicago"), "2026-11-16T14:00:00.000Z");
   assert.equal(zonedTime("2026-07-04", 8, "America/Chicago"), "2026-07-04T13:00:00.000Z");
