@@ -99,3 +99,21 @@ test("starting a second sign-in does not void the first", async (t) => {
   await reconnect.complete(`${PLAYGROUND_REDIRECT}/?state=${first}&code=4/0Abc-defGHIJ`);
   assert.equal(process.env.YOUTUBE_REFRESH_TOKEN, "new-token");
 });
+
+test("the home, privacy and terms pages Google requires open without the desk password", async (t) => {
+  const previous = process.env.SPORTS_DESK_PASSWORD;
+  process.env.SPORTS_DESK_PASSWORD = "desk-secret";
+  t.after(() => (previous === undefined ? delete process.env.SPORTS_DESK_PASSWORD : (process.env.SPORTS_DESK_PASSWORD = previous)));
+  const { default: express } = await import("express");
+  const { mountPublicPages } = await import("../server/sports/public-pages.mjs");
+  const app = express();
+  mountPublicPages(app);
+  const { default: request } = await import("supertest");
+  for (const [route, heading] of [["/about", "Wellspring Media Sports"], ["/privacy", "Privacy policy"], ["/terms", "Terms of service"]]) {
+    const response = await request(app).get(route).expect(200).expect("content-type", /html/);
+    assert.match(response.text, new RegExp(`<h1>${heading}</h1>`));
+  }
+  const privacy = (await request(app).get("/privacy")).text;
+  assert.match(privacy, /youtube\.upload/);
+  assert.match(privacy, /Limited Use/);
+});

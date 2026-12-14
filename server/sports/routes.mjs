@@ -13,6 +13,7 @@ import { ListenStation } from "./listen.mjs";
 import { CommentFeed } from "./comments.mjs";
 import { EmergencyDesk } from "./emergency.mjs";
 import { dataDir, root } from "../config.mjs";
+import { mountPublicPages } from "./public-pages.mjs";
 
 const date = z.iso.date();
 const requestDate = z.object({ date: date.optional() });
@@ -101,6 +102,7 @@ function deskAccess(req, res, next) {
 export function mountSports(app, desk, reminders = desk.reminders || new ReminderBook({
   file: path.join(desk.directory, "reminders.json"), timezone: desk.settings?.timezone, now: () => desk.now(),
 })) {
+  mountPublicPages(app);
   app.get("/", deskAccess, (_req, _res, next) => next());
   // Old bookmarks of the desk's former address.
   app.get(/^\/sports\/?$/i, (_req, res) => res.redirect(308, "/"));
