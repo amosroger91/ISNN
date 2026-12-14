@@ -66,4 +66,27 @@ test("a Short's hook plays first, then the story, then the sign-off", async (t) 
   await joinShortAudio(story, output, { start: 2, end: 8 }, null, undefined, hook);
   const hookOnly = await run(ffprobePath, ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", output]);
   assert.ok(Math.abs(Number(String(hookOnly.stdout ?? hookOnly).trim()) - 8) < 0.05);
+  // At a quicker pace the story takes less time and the extras keep theirs.
+  await joinShortAudio(story, output, { start: 2, end: 8 }, signoff, undefined, hook, { pace: 1.2 });
+  const paced = await run(ffprobePath, ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", output]);
+  assert.ok(Math.abs(Number(String(paced.stdout ?? paced).trim()) - 10) < 0.05);
+});
+
+test("a Short keeps its story's opening sentences up to its target length", async () => {
+  const { shortStoryEnd } = await import("../server/sports/produce.mjs");
+  const parts = [
+    { text: "LSU beat No. 1 Houston,", start: 10, end: 11.6 },
+    { text: "seventy-one to sixty-eight.", start: 11.7, end: 13.2 },
+    { text: "It was their first win over a top team in years.", start: 13.5, end: 16.4 },
+    { text: "The Tigers were missing three starters.", start: 16.7, end: 19.1 },
+    { text: "Next up is Texas on Saturday.", start: 19.4, end: 21.2 },
+  ];
+  // Whole sentences only: the cut lands on a full stop, with a beat after it.
+  assert.equal(shortStoryEnd(parts, { start: 10, end: 21.6, budget: 7 }), 16.7 - 0.02);
+  // The pace stretches the budget.
+  assert.equal(shortStoryEnd(parts, { start: 10, end: 21.6, budget: 7, pace: 1.4 }), 19.4 - 0.02);
+  // Never less than the first sentence.
+  assert.equal(shortStoryEnd(parts, { start: 10, end: 21.6, budget: 1 }), 13.5 - 0.02);
+  // A story that fits is kept whole.
+  assert.equal(shortStoryEnd(parts, { start: 10, end: 21.6, budget: 30 }), 21.5);
 });

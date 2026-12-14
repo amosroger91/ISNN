@@ -781,15 +781,35 @@ export async function coverShortOpening(file, cover, signal) {
 
 // Shorts only: the sign-off after each story, in the announcer's voice over
 // the outro music. The episode never plays it.
-export const SHORT_SIGNOFF = "For more daily sports updates, subscribe to Wellspring.";
+export const SHORT_SIGNOFF = "Subscribe to Wellspring for daily sports.";
+
+// On this channel, Shorts that finish under 20 seconds draw several times the
+// views of longer ones. A Short keeps its story's opening sentences up to this
+// length (hook and sign-off included), and always at least one sentence.
+export const SHORT_TARGET = Math.max(10, Number(process.env.SPORTS_SHORT_TARGET_SECONDS) || 19);
+// The Short's voice runs a touch quicker than the episode's.
+export const SHORT_PACE = Math.min(1.3, Math.max(1, Number(process.env.SPORTS_SHORT_PACE) || 1.1));
+const SHORT_STORY_FLOOR = 6;
+
+// Where a Short's story stops: the end of the last whole sentence that fits
+// the budget (in Short seconds, after the pace), or the first sentence if none
+// does. A beat of the pause after it is kept, never the next phrase.
+export function shortStoryEnd(parts, { start, end, budget, pace = 1 }) {
+  const sentences = parts.filter((part) => part.end > start && part.end <= end + 0.01 &&
+    /[.!?…]["'”’)\]]*$/u.test(String(part.text || "").trim()));
+  const chosen = sentences.filter((part) => (part.end - start) / pace <= budget).at(-1) || sentences[0];
+  if (!chosen) return end;
+  const next = parts.find((part) => part.start >= chosen.end - 0.001 && part.start < end);
+  return Math.min(end, chosen.end + 0.3, next ? Math.max(chosen.end, next.start - 0.02) : end);
+}
 
 // A Short's sound: its story, then the sign-off. Each side fades over a few
 // frames so the join never clicks.
 // A Short's audio: its spoken hook (optional), the story cut from the
 // episode narration, then the sign-off (optional), all at the story's level.
-export async function joinShortAudio(audioFile, output, story, signoffFile, signal, hookFile = null) {
+export async function joinShortAudio(audioFile, output, story, signoffFile, signal, hookFile = null, { pace = 1 } = {}) {
   const fade = 0.08;
-  const storyLength = story.end - story.start;
+  const storyLength = (story.end - story.start) / pace;
   // The sign-off and the hook sit at the story's own loudness, so they never
   // drop away or jump out after the Short is normalized as a whole.
   const extras = [hookFile, signoffFile].filter(Boolean);
@@ -802,6 +822,7 @@ export async function joinShortAudio(audioFile, output, story, signoffFile, sign
   const inputs = ["-i", audioFile, ...extras.flatMap((file) => ["-i", file])];
   const format = "aformat=sample_rates=48000:channel_layouts=stereo";
   const chains = [`[0:a]${format},atrim=start=${story.start.toFixed(6)}:end=${story.end.toFixed(6)},asetpts=PTS-STARTPTS,` +
+    `${pace !== 1 ? `atempo=${pace.toFixed(4)},` : ""}` +
     `${hookFile ? `afade=t=in:d=${fade},` : ""}${signoffFile ? `afade=t=out:st=${Math.max(0, storyLength - fade).toFixed(6)}:d=${fade}` : "anull"}[story]`];
   const order = ["story"];
   extras.forEach((file, index) => {
@@ -829,7 +850,7 @@ export async function recordShortHooks({ hooks, narrate, voice, temporary, signa
   try {
     const file = path.join(temporary, "short-hooks.wav");
     const said = await narrate(entries.map(([segment, text]) => ({ kind: segment, text, pause: 0.4 })), voice, file, () => {}, signal,
-      { speed: 1.04, prepareText: speakableText, openingLead: 0.05, closingTail: 0.4 });
+      { speed: 1.02 * SHORT_PACE, prepareText: speakableText, openingLead: 0.05, closingTail: 0.4 });
     for (const [index, [segment, text]] of entries.entries()) {
       const part = said.segments[index];
       if (!part || part.end - part.start < 0.4) continue;
@@ -1280,7 +1301,7 @@ export async function recordShortSignoff({ narrate, voice, temporary, outroMusic
   try {
     const spoken = path.join(temporary, "short-signoff-voice.wav");
     const said = await narrate([{ kind: 0, text: SHORT_SIGNOFF, pause: 0.34, voice: "lafontaine" }], voice, spoken, () => {}, signal,
-      { speed: 1.02, prepareText: speakableText, closingTail: outroMusic ? 1.6 : 0.6 });
+      { speed: 1.02, prepareText: speakableText, closingTail: outroMusic ? 0.7 : 0.4 });
     const file = path.join(temporary, "short-signoff.wav");
     const first = said.segments[0];
     await mixBackgroundMusic(spoken, file, said.duration, signal, null,
@@ -1528,35 +1549,49 @@ export async function renderEpisode(episode, directory, report = () => {}, signa
         // A Short opens on its spoken hook: the story's payoff in one line.
         const hook = shortHooks.get(span.index + 1) || null;
         const lead = hook ? hook.duration : 0;
-        const storyLength = span.end - span.shortStart;
         // Every Short ends on the episode's own closing card: "Like, comment,
         // and subscribe" in the announcer's voice over the outro music.
         const tail = closing ? closing.duration : 0;
+        // The story keeps its opening sentences, up to the Short's target length,
+        // and plays at the Short's quicker pace.
+        const storyParts = narration.segments.filter((part) => part.kind === span.index && !part.bumper);
+        const storyEnd = shortStoryEnd(storyParts, {
+          start: span.shortStart, end: span.end, pace: SHORT_PACE,
+          budget: Math.max(SHORT_STORY_FLOOR, SHORT_TARGET - lead - tail),
+        });
+        const pace = SHORT_PACE;
+        const at = (time) => lead + (time - span.shortStart) / pace;
+        const storyLength = (storyEnd - span.shortStart) / pace;
         const duration = lead + storyLength + tail;
+        const kept = storyParts.filter((part) => part.start < storyEnd - 0.05);
         const shortCues = [
           ...(hook ? cues([{ text: hook.text, ...hook.spoken }], { chars: 30 }) : []),
-          ...cues(narration.segments.filter((part) => part.kind === span.index && !part.bumper), { offset: span.shortStart - lead, chars: 30 }),
+          ...cues(kept.map((part) => ({ ...part, start: at(part.start), end: Math.min(at(part.end), lead + storyLength) })), { chars: 30 }),
           ...(closing ? cues(closing.segments, { offset: -(lead + storyLength), chars: 30 }) : []),
         ];
         await writeFile(path.join(temporary, `shorts/${name}.srt`), srtFile(shortCues));
-        const joined = Boolean(closing || hook);
+        const joined = Boolean(closing || hook || pace !== 1);
         const shortAudio = joined ? path.join(temporary, "shorts", `${name}.wav`) : audioFile;
-        if (joined) await joinShortAudio(audioFile, shortAudio, { start: span.shortStart, end: span.end }, closing?.file || null, signal, hook?.file || null);
-        const audioTrim = joined ? null : { start: span.shortStart, end: span.end };
+        if (joined) await joinShortAudio(audioFile, shortAudio, { start: span.shortStart, end: storyEnd }, closing?.file || null, signal, hook?.file || null, { pace });
+        const audioTrim = joined ? null : { start: span.shortStart, end: storyEnd };
         const measured = await loudnessOf(shortAudio, { ...(audioTrim && { trim: audioTrim }), signal });
         const source = stories[index];
         // The story's picture runs under the hook too; its narration follows it.
         const story = {
           ...source, start: 0, end: lead + storyLength, photos: [...source.photos],
-          phrases: source.phrases.filter((phrase) => !phrase.bumper).map((phrase) => ({
-            ...phrase, start: phrase.start - span.shortStart + lead, end: phrase.end - span.shortStart + lead,
+          phrases: source.phrases.filter((phrase) => !phrase.bumper && phrase.start < storyEnd - 0.05).map((phrase) => ({
+            ...phrase, start: at(phrase.start), end: Math.min(at(phrase.end), lead + storyLength),
           })),
         };
         const cut = footageCuts[index]?.short;
-        // Footage that starts with the story starts under the hook instead.
-        const clipStart = cut ? Math.max(0, cut.start - span.shortStart) : 0;
+        // Footage that starts with the story starts under the hook instead, as
+        // does footage cued past where the Short's story now stops.
+        const clipStart = cut ? Math.max(0, (cut.start - span.shortStart) / pace) : 0;
+        const clipFrom = clipStart < 0.3 || clipStart + lead >= lead + storyLength - 1 ? 0 : clipStart + lead;
+        const clipTo = cut ? Math.min(lead + storyLength,
+          clipFrom === 0 ? lead + Math.max(0, cut.end - span.shortStart) : clipFrom + (cut.end - cut.start)) : 0;
         jobs.push({
-          span, name, duration, tail,
+          span, name, duration, tail, storyEnd,
           motion: {
             width: SHORT.width, height: SHORT.height, fps: FPS, duration,
             audio: { file: shortAudio, ...(audioTrim && { trim: audioTrim }), filter: normalizer(measured) },
@@ -1566,7 +1601,7 @@ export async function renderEpisode(episode, directory, report = () => {}, signa
             mode: "short", width: SHORT.width, height: SHORT.height, duration, date: episode.date,
             stories: [story], photos: story.photos, captions: shortCues,
             ...(closing && { outro: { start: lead + storyLength, end: duration, announcement: { start: lead + storyLength, end: duration } } }),
-            clips: cut ? [{ file: cut.file, start: clipStart < 0.3 ? 0 : clipStart + lead, end: Math.max(0, cut.end - span.shortStart) + lead, title: cut.title, label: cut.label }] : [],
+            clips: cut ? [{ file: cut.file, start: clipFrom, end: clipTo, title: cut.title, label: cut.label }] : [],
           },
           lead,
         });
@@ -1581,7 +1616,7 @@ export async function renderEpisode(episode, directory, report = () => {}, signa
       const rendered = await renderShorts(jobs, { signal, onProgress: (index, fraction) => { progress[index] = fraction; tell(); } });
       await Promise.all(jobs.map(({ name }) => rm(path.join(temporary, "shorts", `${name}.wav`), { force: true })));
       shorts = [];
-      for (const [index, { span, name, duration, tail, lead }] of jobs.entries()) {
+      for (const [index, { span, name, duration, tail, lead, storyEnd }] of jobs.entries()) {
         if (rendered[index]?.failed) {
           leftOut.push(`Short ${span.index + 1} (${span.headline}) was left out: it did not render (${rendered[index].failed}).`);
           await rm(path.join(temporary, "shorts", `${name}.mp4`), { force: true });
@@ -1590,7 +1625,8 @@ export async function renderEpisode(episode, directory, report = () => {}, signa
         motionRenders.push(rendered[index]);
         shorts.push({
           segment: span.index + 1, id: span.id, headline: span.headline, file: `shorts/${name}.mp4`, captions: `shorts/${name}.srt`,
-          start: span.shortStart, end: span.end, duration, ...(tail && { signoff: tail }), ...(lead && { hook: lead }),
+          start: span.shortStart, end: storyEnd, duration, ...(tail && { signoff: tail }), ...(lead && { hook: lead }),
+          ...(storyEnd < span.end - 0.05 && { trimmed: Number((span.end - storyEnd).toFixed(2)) }), pace: SHORT_PACE,
         });
       }
     }

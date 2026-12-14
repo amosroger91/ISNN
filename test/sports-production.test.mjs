@@ -4,7 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { root } from "../server/config.mjs";
 import { probe } from "../server/media.mjs";
-import { LOUDNESS, SHORT, cues, narrationParts, renderEpisode, srtFile, visualTeamCues } from "../server/sports/produce.mjs";
+import { LOUDNESS, SHORT, SHORT_PACE, cues, narrationParts, renderEpisode, srtFile, visualTeamCues } from "../server/sports/produce.mjs";
 import { listFixtures, loadFixture, placeholderNarrate, wordCount } from "../server/sports/fixtures.mjs";
 import { DESCRIPTION_CHARACTERS, srtCues, uploadEpisode, youtubeDescription, youtubeTitle } from "../server/sports/youtube.mjs";
 import { wav } from "../server/voice.mjs";
@@ -124,7 +124,7 @@ test("renders the 1080p episode, one vertical Short per segment, captions and ma
   const portrait = short.streams.find((stream) => stream.codec_type === "video");
   assert.equal(portrait.width, SHORT.width);
   assert.equal(portrait.height, SHORT.height);
-  assert.ok(Math.abs(Number(short.format.duration) - 3) < 0.15);
+  assert.ok(Math.abs(Number(short.format.duration) - 3 / SHORT_PACE) < 0.15, "the Short plays its story at the Short pace");
   const timeline = JSON.parse(await readFile(path.join(directory, "timeline.json"), "utf8"));
   assert.deepEqual(timeline.intro, { start: 0, end: 3.1 });
   assert.equal(timeline.outro.start, 9.1);
@@ -186,11 +186,11 @@ test("the announcer's bumper opens a league block in the episode but not in that
   assert.ok(Math.abs(rendered.shorts[1].start - 8.98) < 0.01, "the Short starts just before Isaac");
   // The story, then the Shorts-only sign-off.
   assert.ok(rendered.shorts[1].signoff > 0, "the Short ends on the sign-off");
-  assert.ok(Math.abs(rendered.shorts[1].duration - rendered.shorts[1].signoff - 3.02) < 0.01);
+  assert.ok(Math.abs(rendered.shorts[1].duration - rendered.shorts[1].signoff - (rendered.shorts[1].end - rendered.shorts[1].start) / SHORT_PACE) < 0.01);
   const srt = await readFile(path.join(directory, "shorts/segment-02.srt"), "utf8");
   assert.doesNotMatch(srt, /MLB news/u);
   assert.match(srt, /pitching staff/u);
-  assert.match(srt, /subscribe to Wellspring/u);
+  assert.match(srt, /Subscribe to Wellspring/u);
   const captions = await readFile(path.join(directory, "captions.srt"), "utf8");
   assert.match(captions, /And now for the MLB news\./u);
   assert.doesNotMatch(captions, /subscribe to Wellspring/u, "the episode never plays the Shorts' sign-off");

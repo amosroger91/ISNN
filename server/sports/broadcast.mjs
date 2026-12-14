@@ -58,25 +58,27 @@ export function drawSignoffLine(ctx, width, top, elapsed) {
   const enter = Math.min(1, Math.max(0, (elapsed - 0.9) / 0.5));
   if (!enter) return;
   const y = top + (1 - enter) * 24;
-  const lead = "subscribe to ";
-  const brand = "Wellspring.";
+  const lead = "Subscribe to ";
+  const brand = "Wellspring";
   ctx.save();
   ctx.globalAlpha = enter;
   ctx.textBaseline = "top";
-  ctx.textAlign = "center";
-  ctx.fillStyle = WHITE;
   ctx.font = `600 44px "${FONT}"`;
-  ctx.fillText("For more daily sports updates,", width / 2, y);
   const leadWidth = ctx.measureText(lead).width;
   ctx.font = `700 44px "${FONT}"`;
   const brandWidth = ctx.measureText(brand).width;
   const start = width / 2 - (leadWidth + brandWidth) / 2;
   ctx.textAlign = "left";
+  ctx.fillStyle = WHITE;
   ctx.font = `600 44px "${FONT}"`;
-  ctx.fillText(lead, start, y + 60);
+  ctx.fillText(lead, start, y);
   ctx.fillStyle = TEAL;
   ctx.font = `700 44px "${FONT}"`;
-  ctx.fillText(brand, start + leadWidth, y + 60);
+  ctx.fillText(brand, start + leadWidth, y);
+  ctx.textAlign = "center";
+  ctx.fillStyle = WHITE;
+  ctx.font = `600 44px "${FONT}"`;
+  ctx.fillText("for daily sports.", width / 2, y + 60);
   ctx.restore();
 }
 
@@ -121,6 +123,8 @@ export function drawEndCardButtons(ctx, width, top, elapsed) {
     x += button.width + gap;
   }
 }
+// The Short's end card runs this much faster than the episode's.
+const SHORT_CARD_RATE = 1.6;
 const INK = "#070d10";
 const WHITE = "#f5fbfc";
 const TEAL = "#00e1e9";
@@ -946,7 +950,8 @@ function createShow(spec) {
         // episode's own spoken close is its caption, so only Shorts set the
         // sign-off line into the card.
         if (announced) {
-          const elapsed = t - spec.outro.announcement.start;
+          // A Short's sign-off is short, so its card plays at a quicker clip.
+          const elapsed = (t - spec.outro.announcement.start) * (mode === "short" ? SHORT_CARD_RATE : 1);
           drawEndCardButtons(ctx, width, height * 0.34 + 190, elapsed);
           if (mode === "short") drawSignoffLine(ctx, width, height * 0.34 + 360, elapsed);
         }
