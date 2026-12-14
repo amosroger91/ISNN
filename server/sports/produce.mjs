@@ -785,24 +785,69 @@ export const SHORT_SIGNOFF = "For more daily sports updates, subscribe to Wellsp
 
 // A Short's sound: its story, then the sign-off. Each side fades over a few
 // frames so the join never clicks.
-export async function joinShortAudio(audioFile, output, story, signoffFile, signal) {
+// A Short's audio: its spoken hook (optional), the story cut from the
+// episode narration, then the sign-off (optional), all at the story's level.
+export async function joinShortAudio(audioFile, output, story, signoffFile, signal, hookFile = null) {
   const fade = 0.08;
   const storyLength = story.end - story.start;
-  // The sign-off sits at the story's own loudness, so it never drops away
-  // or jumps out after the Short is normalized as a whole.
-  const [storyLevel, signoffLevel] = await Promise.all([
+  // The sign-off and the hook sit at the story's own loudness, so they never
+  // drop away or jump out after the Short is normalized as a whole.
+  const extras = [hookFile, signoffFile].filter(Boolean);
+  const [storyLevel, ...levels] = await Promise.all([
     loudnessOf(audioFile, { trim: story, signal }),
-    loudnessOf(signoffFile, { signal }),
+    ...extras.map((file) => loudnessOf(file, { signal })),
   ]);
-  const match = Number.isFinite(storyLevel?.integrated) && Number.isFinite(signoffLevel?.integrated)
-    ? Math.max(-12, Math.min(12, storyLevel.integrated - signoffLevel.integrated)) : 0;
+  const matchOf = (level) => Number.isFinite(storyLevel?.integrated) && Number.isFinite(level?.integrated)
+    ? Math.max(-12, Math.min(12, storyLevel.integrated - level.integrated)) : 0;
+  const inputs = ["-i", audioFile, ...extras.flatMap((file) => ["-i", file])];
+  const format = "aformat=sample_rates=48000:channel_layouts=stereo";
+  const chains = [`[0:a]${format},atrim=start=${story.start.toFixed(6)}:end=${story.end.toFixed(6)},asetpts=PTS-STARTPTS,` +
+    `${hookFile ? `afade=t=in:d=${fade},` : ""}${signoffFile ? `afade=t=out:st=${Math.max(0, storyLength - fade).toFixed(6)}:d=${fade}` : "anull"}[story]`];
+  const order = ["story"];
+  extras.forEach((file, index) => {
+    const label = file === hookFile ? "hook" : "signoff";
+    const edge = label === "hook" ? "afade=t=in:d=0.02" : `afade=t=in:d=${fade}`;
+    chains.push(`[${index + 1}:a]${format},asetpts=PTS-STARTPTS,volume=${matchOf(levels[index]).toFixed(2)}dB,${edge}[${label}]`);
+    if (label === "hook") order.unshift("hook");
+    else order.push("signoff");
+  });
   await run(ffmpegPath, [
-    "-hide_banner", "-loglevel", "error", "-y", "-i", audioFile, "-i", signoffFile, "-filter_complex",
-    `[0:a]aformat=sample_rates=48000:channel_layouts=stereo,atrim=start=${story.start.toFixed(6)}:end=${story.end.toFixed(6)},asetpts=PTS-STARTPTS,afade=t=out:st=${Math.max(0, storyLength - fade).toFixed(6)}:d=${fade}[a1];` +
-    `[1:a]aformat=sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS,volume=${match.toFixed(2)}dB,afade=t=in:d=${fade}[a2];` +
-    `[a1][a2]concat=n=2:v=0:a=1[a]`,
+    "-hide_banner", "-loglevel", "error", "-y", ...inputs, "-filter_complex",
+    `${chains.join(";")};${order.map((label) => `[${label}]`).join("")}concat=n=${order.length}:v=0:a=1[a]`,
     "-map", "[a]", "-c:a", "pcm_s16le", output,
   ], { signal });
+}
+
+// Every Short's hook line in Isaac's voice, recorded in one pass so the voice
+// loads once, then cut into one file per Short. A failure only costs the
+// Shorts their hooks: each then opens on the story itself.
+export async function recordShortHooks({ hooks, narrate, voice, temporary, signal }) {
+  const entries = Object.entries(hooks || {}).map(([segment, text]) => [Number(segment), String(text || "").trim()])
+    .filter(([segment, text]) => Number.isInteger(segment) && text);
+  const recorded = new Map();
+  if (!entries.length) return recorded;
+  try {
+    const file = path.join(temporary, "short-hooks.wav");
+    const said = await narrate(entries.map(([segment, text]) => ({ kind: segment, text, pause: 0.4 })), voice, file, () => {}, signal,
+      { speed: 1.04, prepareText: speakableText, openingLead: 0.05, closingTail: 0.4 });
+    for (const [index, [segment, text]] of entries.entries()) {
+      const part = said.segments[index];
+      if (!part || part.end - part.start < 0.4) continue;
+      // A breath of room before the line and a short beat after it.
+      const start = Math.max(0, part.start - 0.03);
+      const end = Math.min(said.duration, part.end + 0.18);
+      const output = path.join(temporary, `short-hook-${segment}.wav`);
+      await run(ffmpegPath, [
+        "-hide_banner", "-loglevel", "error", "-y", "-i", file,
+        "-af", `atrim=start=${start.toFixed(6)}:end=${end.toFixed(6)},asetpts=PTS-STARTPTS`, "-c:a", "pcm_s16le", output,
+      ], { signal });
+      recorded.set(segment, { file: output, text, duration: end - start, spoken: { start: part.start - start, end: part.end - start } });
+    }
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    console.warn(`[sports render] The Shorts' hooks were not recorded, so they open on the story: ${error.message}`);
+  }
+  return recorded;
 }
 const OUTRO_MUSIC = "assets/outro.mp3";
 const OUTRO_ASSET = path.join(root, OUTRO_MUSIC);
@@ -1473,31 +1518,43 @@ export async function renderEpisode(episode, directory, report = () => {}, signa
       // Shorts are independent, so several draw at once on worker threads.
       const jobs = [];
       const closing = await recordShortSignoff({ narrate, voice, temporary, outroMusic, signal });
+      const shortHooks = await recordShortHooks({
+        hooks: Object.fromEntries(Object.entries(episode.shortHooks || {}).filter(([segment]) => episode.segments[Number(segment) - 1]?.short !== false)),
+        narrate, voice, temporary, signal,
+      });
       for (const [index, span] of spans.entries()) {
         if (episode.segments[span.index].short === false) continue;
         const name = `segment-${numbered(span.index)}`;
+        // A Short opens on its spoken hook: the story's payoff in one line.
+        const hook = shortHooks.get(span.index + 1) || null;
+        const lead = hook ? hook.duration : 0;
         const storyLength = span.end - span.shortStart;
         // Every Short ends on the episode's own closing card: "Like, comment,
         // and subscribe" in the announcer's voice over the outro music.
         const tail = closing ? closing.duration : 0;
-        const duration = storyLength + tail;
+        const duration = lead + storyLength + tail;
         const shortCues = [
-          ...cues(narration.segments.filter((part) => part.kind === span.index && !part.bumper), { offset: span.shortStart, chars: 30 }),
-          ...(closing ? cues(closing.segments, { offset: -storyLength, chars: 30 }) : []),
+          ...(hook ? cues([{ text: hook.text, ...hook.spoken }], { chars: 30 }) : []),
+          ...cues(narration.segments.filter((part) => part.kind === span.index && !part.bumper), { offset: span.shortStart - lead, chars: 30 }),
+          ...(closing ? cues(closing.segments, { offset: -(lead + storyLength), chars: 30 }) : []),
         ];
         await writeFile(path.join(temporary, `shorts/${name}.srt`), srtFile(shortCues));
-        const shortAudio = closing ? path.join(temporary, "shorts", `${name}.wav`) : audioFile;
-        if (closing) await joinShortAudio(audioFile, shortAudio, { start: span.shortStart, end: span.end }, closing.file, signal);
-        const audioTrim = closing ? null : { start: span.shortStart, end: span.end };
+        const joined = Boolean(closing || hook);
+        const shortAudio = joined ? path.join(temporary, "shorts", `${name}.wav`) : audioFile;
+        if (joined) await joinShortAudio(audioFile, shortAudio, { start: span.shortStart, end: span.end }, closing?.file || null, signal, hook?.file || null);
+        const audioTrim = joined ? null : { start: span.shortStart, end: span.end };
         const measured = await loudnessOf(shortAudio, { ...(audioTrim && { trim: audioTrim }), signal });
         const source = stories[index];
+        // The story's picture runs under the hook too; its narration follows it.
         const story = {
-          ...source, start: 0, end: storyLength, photos: [...source.photos],
+          ...source, start: 0, end: lead + storyLength, photos: [...source.photos],
           phrases: source.phrases.filter((phrase) => !phrase.bumper).map((phrase) => ({
-            ...phrase, start: phrase.start - span.shortStart, end: phrase.end - span.shortStart,
+            ...phrase, start: phrase.start - span.shortStart + lead, end: phrase.end - span.shortStart + lead,
           })),
         };
         const cut = footageCuts[index]?.short;
+        // Footage that starts with the story starts under the hook instead.
+        const clipStart = cut ? Math.max(0, cut.start - span.shortStart) : 0;
         jobs.push({
           span, name, duration, tail,
           motion: {
@@ -1508,11 +1565,13 @@ export async function renderEpisode(episode, directory, report = () => {}, signa
           spec: {
             mode: "short", width: SHORT.width, height: SHORT.height, duration, date: episode.date,
             stories: [story], photos: story.photos, captions: shortCues,
-            ...(closing && { outro: { start: storyLength, end: duration, announcement: { start: storyLength, end: duration } } }),
-            clips: cut ? [{ file: cut.file, start: Math.max(0, cut.start - span.shortStart), end: Math.max(0, cut.end - span.shortStart), title: cut.title, label: cut.label }] : [],
+            ...(closing && { outro: { start: lead + storyLength, end: duration, announcement: { start: lead + storyLength, end: duration } } }),
+            clips: cut ? [{ file: cut.file, start: clipStart < 0.3 ? 0 : clipStart + lead, end: Math.max(0, cut.end - span.shortStart) + lead, title: cut.title, label: cut.label }] : [],
           },
+          lead,
         });
       }
+      for (const { file } of shortHooks.values()) await rm(file, { force: true });
       const progress = new Array(jobs.length).fill(0);
       const tell = () => {
         const done = progress.reduce((sum, value) => sum + value, 0);
@@ -1522,7 +1581,7 @@ export async function renderEpisode(episode, directory, report = () => {}, signa
       const rendered = await renderShorts(jobs, { signal, onProgress: (index, fraction) => { progress[index] = fraction; tell(); } });
       await Promise.all(jobs.map(({ name }) => rm(path.join(temporary, "shorts", `${name}.wav`), { force: true })));
       shorts = [];
-      for (const [index, { span, name, duration, tail }] of jobs.entries()) {
+      for (const [index, { span, name, duration, tail, lead }] of jobs.entries()) {
         if (rendered[index]?.failed) {
           leftOut.push(`Short ${span.index + 1} (${span.headline}) was left out: it did not render (${rendered[index].failed}).`);
           await rm(path.join(temporary, "shorts", `${name}.mp4`), { force: true });
@@ -1531,7 +1590,7 @@ export async function renderEpisode(episode, directory, report = () => {}, signa
         motionRenders.push(rendered[index]);
         shorts.push({
           segment: span.index + 1, id: span.id, headline: span.headline, file: `shorts/${name}.mp4`, captions: `shorts/${name}.srt`,
-          start: span.shortStart, end: span.end, duration, ...(tail && { signoff: tail }),
+          start: span.shortStart, end: span.end, duration, ...(tail && { signoff: tail }), ...(lead && { hook: lead }),
         });
       }
     }

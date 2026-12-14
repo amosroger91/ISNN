@@ -11,6 +11,7 @@ import { cleanThumbnailLine, thumbnailAllowed } from "./thumbnail.mjs";
 
 const TITLE_LIMIT = 100;
 const SHORT_HOOK = 80;
+const SPOKEN_HOOK = 110;
 // The written hook; youtube.mjs caps the whole description.
 const DESCRIPTION_LIMIT = 280;
 const MAX_HASHTAGS = 8;
@@ -209,8 +210,11 @@ export function finishListing(episode, drafts) {
     const base = fallback.shorts[index];
     const copy = `${segment.headline} ${segment.narration}`;
     const title = pick(draft.title, SHORT_HOOK, copy, null);
+    // The spoken opening line; a Short with none starts on the story itself.
+    const hook = pick(draft.hook, SPOKEN_HOOK, copy, null);
     return {
       segment: index + 1,
+      ...(hook && /[A-Za-z]/u.test(hook) && { hook: /[.!?]$/u.test(hook) ? hook : `${hook}.` }),
       title: uniqueTitle(title, base.title),
       description: pick(draft.description, DESCRIPTION_LIMIT, copy, base.description),
       hashtags: hashtagsFor([segment], { short: true, extra: draft.topics || [] }),

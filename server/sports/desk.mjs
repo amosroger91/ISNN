@@ -936,6 +936,11 @@ export class SportsDesk {
     // Windows may hold the old MP4 open while a player streams it.
     const directory = await mkdtemp(path.join(revisionDirectory, "cut-"));
     const build = path.basename(directory);
+    // The listing comes first: each Short opens on its spoken hook line.
+    this.work.progress = { percent: 5, message: "Writing the YouTube titles and each Short's hook…" };
+    const listing = await this.writeListing(episode);
+    this.work.controller.signal.throwIfAborted();
+    episode.shortHooks = Object.fromEntries(listing.shorts.filter(({ hook }) => hook).map(({ segment, hook }) => [segment, hook]));
     let metadata;
     try {
       metadata = await this.render(episode, directory, (progress) => { this.work.progress = progress; }, this.work.controller.signal);
@@ -945,9 +950,6 @@ export class SportsDesk {
       await rm(directory, { recursive: true, force: true }).catch(() => {});
       throw error;
     }
-    this.work.progress = { percent: 97, message: "Writing the YouTube titles and descriptions…" };
-    const listing = await this.writeListing(episode);
-    this.work.controller.signal.throwIfAborted();
     let thumbnails = null;
     if (thumbnailsEnabled()) {
       this.work.progress = { percent: 98, message: "Drawing the YouTube thumbnails…" };

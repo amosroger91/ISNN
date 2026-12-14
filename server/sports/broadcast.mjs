@@ -6,6 +6,9 @@ import { includes, wording } from "./footage.mjs";
 
 // How dark the layer over game footage and B-roll is (0 = none, 1 = black).
 const FOOTAGE_DIM = Math.min(0.8, Math.max(0, Number(process.env.SPORTS_FOOTAGE_DIM ?? 0.4)));
+// Shorts are watched on a phone with the sound off: the footage stays bright
+// and the outlined captions carry their own contrast.
+const SHORT_FOOTAGE_DIM = Math.min(0.8, Math.max(0, Number(process.env.SPORTS_SHORT_FOOTAGE_DIM ?? 0.08)));
 import { closeLottie, drawLottie, ensureLottie } from "./lottie.mjs";
 import { renderMotion } from "./motion.mjs";
 
@@ -403,6 +406,21 @@ function drawPhoto(ctx, image, anim, width, height) {
   ctx.restore();
 }
 
+// Shorts: a light fade at the top for the bug and headline and one behind
+// the captions, nothing over the middle of the picture.
+function drawShortReadability(ctx, width, height) {
+  const top = ctx.createLinearGradient(0, 0, 0, height * 0.24);
+  top.addColorStop(0, "rgba(7,13,16,0.62)");
+  top.addColorStop(1, "rgba(7,13,16,0)");
+  ctx.fillStyle = top;
+  ctx.fillRect(0, 0, width, height * 0.24);
+  const bottom = ctx.createLinearGradient(0, height * 0.5, 0, height);
+  bottom.addColorStop(0, "rgba(7,13,16,0)");
+  bottom.addColorStop(1, "rgba(7,13,16,0.55)");
+  ctx.fillStyle = bottom;
+  ctx.fillRect(0, height * 0.5, width, height * 0.5);
+}
+
 function drawReadability(ctx, width, height, color) {
   ctx.fillStyle = rgba(color, 0.16);
   ctx.fillRect(0, 0, width, height);
@@ -472,19 +490,103 @@ function drawHeadline(ctx, story, width, height, mode) {
   const lower = mode === "short" ? 300 : height * 0.62;
   const y = top + (lower - top) * (layout.titleY || 0);
   const x = mode === "short" ? 64 : 88;
+  ctx.save();
   ctx.font = `700 ${size}px "${FONT}"`;
   ctx.textBaseline = "top";
+  // A Short's footage is barely dimmed, so its headline carries an outline.
+  if (mode === "short") {
+    ctx.lineJoin = "round";
+    ctx.lineWidth = Math.max(4, Math.round(size * 0.12));
+    ctx.strokeStyle = "rgba(0,0,0,0.85)";
+  }
   for (const word of story.words) {
     const alpha = clamp(word.opacity);
     if (alpha < 0.02) continue;
     ctx.globalAlpha = alpha;
+    const wx = x + word.x * scale;
+    const wy = y + word.line * lineHeight + (word.y || 0) * scale;
+    if (mode === "short") ctx.strokeText(word.text, wx, wy);
     ctx.fillStyle = WHITE;
-    ctx.fillText(word.text, x + word.x * scale, y + word.line * lineHeight + (word.y || 0) * scale);
+    ctx.fillText(word.text, wx, wy);
   }
-  ctx.globalAlpha = 1;
+  ctx.restore();
+}
+
+// Shorts captions: one to three words at a time, large, outlined, the word
+// being spoken in yellow and every number in gold, popping in on each group.
+const SHORT_CAPTION_WORDS = 3;
+const SHORT_CAPTION_CHARS = 16;
+const HIGHLIGHT = "#ffe14d";
+const NUMBER_GOLD = "#ffb300";
+
+export function captionGroups(words) {
+  const groups = [];
+  let group = [];
+  for (const word of words) {
+    const length = [...group, word].map((item) => item.word).join(" ").length;
+    if (group.length && (group.length >= SHORT_CAPTION_WORDS || length > SHORT_CAPTION_CHARS)) {
+      groups.push(group);
+      group = [];
+    }
+    group.push(word);
+    if (/[.!?,;:]["”’)]?$/u.test(word.word)) {
+      groups.push(group);
+      group = [];
+    }
+  }
+  if (group.length) groups.push(group);
+  return groups;
+}
+
+function drawShortCaptions(ctx, cue, t, width, height) {
+  if (!cue) return;
+  cue.groups ||= captionGroups(cueWords(cue));
+  const group = cue.groups.findLast((item) => t >= item[0].start - 0.02) || cue.groups[0];
+  if (!group) return;
+  const since = Math.max(0, t - group[0].start);
+  const pop = since < 0.12 ? 0.86 + 0.14 * easeOutBack(since / 0.12) : 1;
+  const text = group.map((item) => item.word.toUpperCase());
+  let size = 104;
+  ctx.save();
+  ctx.font = `700 ${size}px "${FONT}"`;
+  const gap = () => ctx.measureText(" ").width;
+  const measure = () => text.reduce((sum, word) => sum + ctx.measureText(word).width, 0) + gap() * (text.length - 1);
+  while (measure() > width - 120 && size > 56) {
+    size -= 4;
+    ctx.font = `700 ${size}px "${FONT}"`;
+  }
+  const total = measure();
+  const cx = width / 2;
+  const cy = height * 0.62;
+  ctx.translate(cx, cy);
+  ctx.scale(pop, pop);
+  ctx.textBaseline = "middle";
+  ctx.lineJoin = "round";
+  ctx.lineWidth = Math.round(size * 0.16);
+  ctx.strokeStyle = "rgba(0,0,0,0.92)";
+  ctx.shadowColor = "rgba(0,0,0,0.55)";
+  ctx.shadowBlur = 18;
+  ctx.shadowOffsetY = 6;
+  let x = -total / 2;
+  for (const [index, item] of group.entries()) {
+    const word = text[index];
+    ctx.strokeText(word, x, 0);
+    x += ctx.measureText(word).width + gap();
+  }
+  ctx.shadowColor = "transparent";
+  x = -total / 2;
+  for (const [index, item] of group.entries()) {
+    const word = text[index];
+    const active = t >= item.start && t < item.end + 0.03;
+    ctx.fillStyle = /\d/u.test(word) ? NUMBER_GOLD : active ? HIGHLIGHT : WHITE;
+    ctx.fillText(word, x, 0);
+    x += ctx.measureText(word).width + gap();
+  }
+  ctx.restore();
 }
 
 function drawCaptions(ctx, cue, pop, t, width, height, mode) {
+  if (mode === "short") return drawShortCaptions(ctx, cue, t, width, height);
   if (!cue || !pop || clamp(pop.opacity) < 0.02) return;
   const words = cueWords(cue);
   const size = mode === "short" ? 54 : 44;
@@ -680,12 +782,19 @@ function createShow(spec) {
         const spoken = (story.phrases || []).find((phrase) => !phrase.bumper);
         const entrance = spoken?.start ?? story.start;
         story.words = placeWords(measure, story.headline, base, maxWidth);
+        // A Short shows its headline from the first frame, over the hook, then
+        // clears it once the story is underway so the captions stand alone.
+        const headlineIn = mode === "short" ? story.start : entrance;
         story.words.forEach((word, index) => {
-          timeline.add(word, { y: [40, 0], opacity: [0, 1], duration: 480, ease: "outExpo" }, entrance * 1000 + index * 60);
+          timeline.add(word, { y: [40, 0], opacity: [0, 1], duration: mode === "short" ? 320 : 480, ease: "outExpo" }, headlineIn * 1000 + index * (mode === "short" ? 30 : 60));
         });
         story.layout = { titleScale: 1, titleY: 0 };
-        const collapse = entrance + (mode === "short" ? 3 : 4);
-        if (collapse < story.end - 0.3) {
+        const collapse = mode === "short" ? Math.max(story.start + 2.8, entrance + 0.6) : entrance + 4;
+        if (mode === "short") {
+          if (collapse < story.end - 0.3) {
+            for (const word of story.words) timeline.add(word, { opacity: [1, 0], y: [0, -24], duration: 360, ease: "inExpo" }, collapse * 1000);
+          }
+        } else if (collapse < story.end - 0.3) {
           const layoutTween = {
             titleScale: [1, mode === "short" ? 0.42 : 0.48],
             duration: 560, ease: "inOutSine",
@@ -756,7 +865,7 @@ function createShow(spec) {
         ctx.clearRect(0, 0, width, height);
         // A see-through black layer over all footage, so white scenes (snow,
         // jerseys, bright courts) never wash out the text on top.
-        ctx.fillStyle = `rgba(0,0,0,${FOOTAGE_DIM})`;
+        ctx.fillStyle = `rgba(0,0,0,${mode === "short" ? SHORT_FOOTAGE_DIM : FOOTAGE_DIM})`;
         ctx.fillRect(0, 0, width, height);
       } else if (story && !intro && !outro) {
         drawField(ctx, state, width, height, t);
@@ -766,7 +875,10 @@ function createShow(spec) {
         }
       } else drawField(ctx, state, width, height, t);
       const pictured = Boolean(show.frame) || Boolean(story && !intro && !outro && story.windows?.some((window) => window.photo?.image && window.anim?.opacity > 0.05));
-      if (story && !intro && !outro && pictured) drawReadability(ctx, width, height, color);
+      if (story && !intro && !outro && pictured) {
+        if (mode === "short") drawShortReadability(ctx, width, height);
+        else drawReadability(ctx, width, height, color);
+      }
       if (show.frame && story && !intro && !outro && show.current?.title) {
         const label = `${show.current.label || "FILE FOOTAGE"} · ${show.current.title}`.slice(0, 72);
         ctx.save();
@@ -889,7 +1001,8 @@ function createShow(spec) {
         if (!bumper) drawHeadline(ctx, story, width, height, mode);
         drawDiagram(ctx, story, state, width, height);
         drawScore(ctx, story, mode);
-        for (const card of story.cards || []) drawStat(ctx, card, t, color, width, height, mode);
+        // The big captions already set every number in gold on a Short.
+        if (mode !== "short") for (const card of story.cards || []) drawStat(ctx, card, t, color, width, height, mode);
         if (!bumper) drawStrap(ctx, strapFor(story, t), width, height, mode);
       }
       if (!intro) drawBug(ctx, mode === "short" ? 56 : 64, mode === "short" ? 72 : 36, mode === "short" ? 0.92 : 0.84);

@@ -81,3 +81,17 @@ test("hashtags are letters and digits only, and keyword tags stay under YouTube'
   const tags = keywordTags(Array.from({ length: 60 }, (_, index) => `#Tag${index}LongerWordsHere`), []);
   assert.ok(tags.join(",").length <= 500);
 });
+
+test("a Short's spoken hook is kept only when its numbers are in the copy", () => {
+  const listing = finishListing(episode, {
+    shorts: [
+      { number: 1, title: "Trev Alberts takes Michigan AD job", hook: "Michigan just handed its athletic department to Trev Alberts" },
+      { number: 2, title: "LeBron James denies 76ers report", hook: "LeBron James is scoring a career-low 12 points a game." },
+      { number: 3, title: "Jake Bauers signs $58 million deal", hook: "Jake Bauers just got $58 million from the Red Sox." },
+    ],
+  });
+  assert.equal(listing.shorts[0].hook, "Michigan just handed its athletic department to Trev Alberts.");
+  assert.equal(listing.shorts[1].hook, undefined);
+  assert.equal(listing.shorts[2].hook, "Jake Bauers just got $58 million from the Red Sox.");
+  assert.equal(fallbackListing(episode).shorts.some((short) => short.hook), false);
+});

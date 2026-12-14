@@ -890,10 +890,17 @@ const thumbnailDraft = z.preprocess((value) => {
   const text = value.replace(/\s+/gu, " ").trim().slice(0, 80);
   return text || undefined;
 }, z.string().max(80).optional());
+// A Short's spoken first line: one punchy sentence, recorded in Isaac's voice
+// before the story so the clip opens on its payoff instead of a news lede.
+const hookDraft = z.preprocess((value) => {
+  if (typeof value !== "string") return undefined;
+  const text = value.replace(/\s+/gu, " ").trim();
+  return text && text.split(" ").length <= 16 ? text.slice(0, 110) : undefined;
+}, z.string().max(110).optional());
 const listingDraft = z.object({
   episode: z.object({ title: clipped(90), description: clipped(900), thumbnail: thumbnailDraft, topics: topicTags }),
   shorts: z.array(z.object({
-    number: z.coerce.number().int().positive(), title: clipped(90), description: clipped(600), thumbnail: thumbnailDraft, topics: topicTags,
+    number: z.coerce.number().int().positive(), title: clipped(90), description: clipped(600), thumbnail: thumbnailDraft, hook: hookDraft, topics: topicTags,
   })).max(MAX_EPISODE_STORIES + 1),
 });
 
@@ -910,7 +917,7 @@ export async function writeVideoListing({ date, stories }, options = {}) {
     { draft: drafts.episode, sources: sourcesFor(stories) },
     ...drafts.shorts.map((draft) => ({ draft, sources: sourcesFor(stories.filter(({ number }) => number === draft.number)) })),
   ].filter(({ sources }) => sources.length);
-  const audited = (draft) => [draft.title, draft.thumbnail].filter(Boolean).join(". ");
+  const audited = (draft) => [draft.title, draft.thumbnail, draft.hook].filter(Boolean).join(". ");
   const audit = (list) => verifyCopy({ stories: list.map(({ draft, sources }) => ({ headline: audited(draft), summary: draft.description, sources })) }, "checking the YouTube titles", options);
   try {
     await audit(items);
@@ -931,9 +938,9 @@ export async function writeVideoListing({ date, stories }, options = {}) {
 
 function draftVideoListing({ date, stories }, options) {
   return askModel(
-    `You write YouTube titles and descriptions for Wellspring Media Sports with host Isaac Doss. The show includes sports and Other news; a non-sports story must keep its actual subject without a sports angle. Reply with JSON only {"episode":{"title":string,"description":string,"thumbnail":string,"topics":[string]},"shorts":[{"number":number,"title":string,"description":string,"thumbnail":string,"topics":[string]}]}.
+    `You write YouTube titles and descriptions for Wellspring Media Sports with host Isaac Doss. The show includes sports and Other news; a non-sports story must keep its actual subject without a sports angle. Reply with JSON only {"episode":{"title":string,"description":string,"thumbnail":string,"topics":[string]},"shorts":[{"number":number,"title":string,"description":string,"thumbnail":string,"hook":string,"topics":[string]}]}.
 ${groundRules}
-The episode covers every story; each Short is one story, with the same number as the story. Every title must be different and specific to its video: name the people or teams and what happened, in plain words, like a sports news headline. The episode title (under 70 characters) teases the two or three biggest stories. Short titles stay under 70 characters. Each thumbnail is 2 to 4 words naming a person, a team, or a key number from that video, such as "BAUERS GETS $58M" or "LEBRON FIRES BACK". Use no punctuation except $, %, - and an apostrophe. Thumbnail lines in one edition must all be different. Each description is a hook of one to three short sentences, under 280 characters: open with the most surprising or dramatic fact in the copy, written the way a sports anchor would tease it, so a viewer wants to watch. Use only facts in the story copy. Never start with the show name, the date or phrases like "In this video" or "Today we". No links or source names. Use a number only if it appears in that story's copy. Never predict, speculate, explain consequences or say what fans or anyone else expects or thinks unless the copy says it. No clickbait, no ALL CAPS, no emoji, no hashtags in titles or descriptions, no calls to like or subscribe. topics are up to three short hashtag words for the subject (a player, a coach, an event such as "Hall of Fame"), without the # sign.`,
+The episode covers every story; each Short is one story, with the same number as the story. Every title must be different and specific to its video: name the people or teams and what happened, in plain words, like a sports news headline. Put the best-known name in the first three words and follow it with a strong, concrete past-tense verb for what actually happened (fired, hired, signed, stunned, carted off, suspended, traded, benched), then the stakes. Never use vague verbs like "struggles", "faces", "remains", "eyes", "secures" or "looks to" when the copy has a concrete action. The episode title (under 70 characters) teases the two or three biggest stories. Short titles stay under 70 characters. Each thumbnail is 2 to 4 words naming a person, a team, or a key number from that video, such as "BAUERS GETS $58M" or "LEBRON FIRES BACK". Use no punctuation except $, %, - and an apostrophe. Thumbnail lines in one edition must all be different. Each Short's hook is the first line Isaac says in that Short, before the story: one spoken sentence of 6 to 12 words that lands the single most surprising fact of the story, present or past tense, with the name first, such as "LSU just knocked off No. 1 Houston." or "Ohio State is skipping its bowl game." It must make sense to someone who knows nothing yet, use only facts in that story's copy, spell numbers the way the copy does, and never ask a question, tease without telling, or say "you won't believe". Each description is a hook of one to three short sentences, under 280 characters: open with the most surprising or dramatic fact in the copy, written the way a sports anchor would tease it, so a viewer wants to watch. Use only facts in the story copy. Never start with the show name, the date or phrases like "In this video" or "Today we". No links or source names. Use a number only if it appears in that story's copy. Never predict, speculate, explain consequences or say what fans or anyone else expects or thinks unless the copy says it. No clickbait, no ALL CAPS, no emoji, no hashtags in titles or descriptions, no calls to like or subscribe. topics are up to three short hashtag words for the subject (a player, a coach, an event such as "Hall of Fame"), without the # sign.`,
     { date, stories },
     listingDraft, "writing the YouTube titles", options,
   );

@@ -42,3 +42,28 @@ test("the end card's buttons draw at every moment without error", () => {
   const { data } = ctx.getImageData(SHORT.width / 2 + 140, 854, 1, 1);
   assert.ok(data[1] > 180 && data[2] > 180, "SUBSCRIBE ends filled in the house teal");
 });
+
+test("Short captions show one to three words at a time and break at punctuation", async () => {
+  const { captionGroups } = await import("../server/sports/broadcast.mjs");
+  const words = "No. 14 LSU pulled off one of the biggest upsets, beating Houston.".split(" ")
+    .map((word, index) => ({ word, start: index * 0.3, end: index * 0.3 + 0.3 }));
+  const groups = captionGroups(words).map((group) => group.map(({ word }) => word).join(" "));
+  assert.deepEqual(groups, ["No.", "14 LSU pulled", "off one of", "the biggest", "upsets,", "beating Houston."]);
+  for (const group of groups) assert.ok(group.split(" ").length <= 3);
+});
+
+test("a Short's hook plays first, then the story, then the sign-off", async (t) => {
+  const { joinShortAudio } = await import("../server/sports/produce.mjs");
+  const directory = await mkdtemp(path.join(os.tmpdir(), "isnn-hook-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const tone = (file, seconds, frequency) => run(ffmpegPath, ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+    `sine=frequency=${frequency}:duration=${seconds}:sample_rate=48000`, "-ac", "2", file]);
+  const [story, hook, signoff, output] = ["story.wav", "hook.wav", "signoff.wav", "short.wav"].map((name) => path.join(directory, name));
+  await Promise.all([tone(story, 10, 440), tone(hook, 2, 660), tone(signoff, 3, 330)]);
+  await joinShortAudio(story, output, { start: 2, end: 8 }, signoff, undefined, hook);
+  const probe = await run(ffprobePath, ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", output]);
+  assert.ok(Math.abs(Number(String(probe.stdout ?? probe).trim()) - 11) < 0.05);
+  await joinShortAudio(story, output, { start: 2, end: 8 }, null, undefined, hook);
+  const hookOnly = await run(ffprobePath, ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", output]);
+  assert.ok(Math.abs(Number(String(hookOnly.stdout ?? hookOnly).trim()) - 8) < 0.05);
+});
